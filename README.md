@@ -50,7 +50,7 @@ Noted : Simpan nama Domain Kalian Misalkan airdrop.bangpateng.xyz
 - Open VPS Kamu
 
 ```
-git clone https://github.com/bangpateng/rekap/tree/main
+git clone https://github.com/0xDimzy/rekap-balstot
 cd rekap
 ```
 
@@ -76,8 +76,8 @@ npm i
 ### **5. Kembali ke VPS**
 
 ```
-chmod +x instal.sh
-./instal.sh
+chmod +x install.sh
+./install.sh
 ```
 
 - Masukan Data Data Tadi Yang Sudah Kalian Simpan Ada 4 di Antaranya
