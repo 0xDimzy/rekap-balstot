@@ -1,0 +1,543 @@
+require('dotenv').config();
+const axios = require('axios');
+const https = require('https');
+const moment = require('moment-timezone');
+const fs = require('fs');
+const FormData = require('form-data');
+const express = require('express');
+const dns = require('dns'); // Untuk force IPv4 DNS lookup
+const app = express();
+
+// =====================
+// TOKEN CLEANING - SUPER AGGRESSIVE (FIXED)
+// =====================
+let rawToken = process.env.BOT_TOKEN || '';
+rawToken = rawToken.replace(/[\s\u0000-\u001F\u007F-\u009F\u2000-\u200F\u2028-\u202F\u205F-\u206F\uFEFF\u180E]+/g, '');
+const parts = rawToken.split(':');
+if (parts.length === 2) rawToken = parts[0].trim() + ':' + parts[1].trim();
+
+// FIX: Menambahkan garis bawah (_) agar token Telegram tetap utuh
+const BOT_TOKEN = rawToken.replace(/[^0-9A-Za-z:\-_]/g, '');
+
+if (!BOT_TOKEN || !/^\d+:[\w-]+$/.test(BOT_TOKEN)) {
+  console.error('FATAL: BOT_TOKEN tidak valid!');
+  process.exit(1);
+}
+
+const CHANNEL_ID = (process.env.CHANNEL_ID || '').trim();
+const RELAY_CHANNEL_ID = (process.env.RELAY_CHANNEL_ID || '').trim();
+const TELEGRAM_API = 'https://api.telegram.org/bot' + BOT_TOKEN;
+const WEBHOOK_URL = (process.env.WEBHOOK_URL || '').trim();
+const PORT = 5555;
+const POSTS_FILE = './rekap_telegram.json';
+const LOG_FILE = './output.log';
+const CATEGORIES_CONFIG_FILE = './kategory.json';
+const SOCIAL_MEDIA_CONFIG_FILE = './socialmedia.json';
+
+console.log('Bot starting with token:', BOT_TOKEN.substring(0, 15) + '...');
+console.log('Telegram API:', TELEGRAM_API);
+
+// =====================
+// AXIOS INSTANCE - WITH IPv4 FIX
+// =====================
+const axiosInstance = axios.create({
+  timeout: 15000,
+  httpsAgent: new https.Agent({
+    keepAlive: false,
+    rejectUnauthorized: true,
+    timeout: 15000,
+    family: 4  // PENTING: Force IPv4 only!
+  }),
+  proxy: false,
+  maxBodyLength: Infinity,
+  maxContentLength: Infinity,
+  headers: { 'Connection': 'close' },
+  // Force IPv4 DNS resolution
+  lookup: (hostname, options, callback) => {
+    dns.lookup(hostname, { family: 4 }, callback);
+  }
+});
+
+// =====================
+// GLOBAL ERROR HANDLING
+// =====================
+process.on('unhandledRejection', err => console.error('UNHANDLED REJECTION:', err));
+process.on('uncaughtException', err => console.error('UNCAUGHT EXCEPTION:', err));
+
+// =====================
+// STATE
+// =====================
+let recapInProgress = false;
+let lastRecapDate = null;
+
+// =====================
+// LOGGING
+// =====================
+function logMessage(message, detail) {
+  detail = detail || null;
+  const timestamp = moment().tz("Asia/Jakarta").format('YYYY-MM-DD HH:mm:ss');
+  const timeDisplay = moment().tz("Asia/Jakarta").format('HH:mm [WIB]');
+  const logEntry = '[' + timestamp + '] ' + message;
+  console.log(logEntry);
+  fs.appendFileSync(LOG_FILE, logEntry + '\n');
+
+  let formatted = '&#128276; <b>Log Baru!</b>\n\n';
+  formatted += '&#128337; <b>' + timeDisplay + '</b>\n';
+  formatted += '&#128221; ' + message + '\n';
+  if (detail) {
+    if (detail.action) formatted += '&#128221; <b>Aksi:</b> ' + detail.action + '\n';
+    if (detail.category) formatted += '&#128193; <b>Kategori:</b> ' + detail.category + '\n';
+    if (detail.link) formatted += '&#128279; <b>Link:</b> <a href="' + detail.link + '">' + detail.link + '</a>\n';
+  }
+  sendTelegramLog(formatted);
+}
+
+async function sendTelegramLog(message) {
+  try {
+    if(process.env.MY_TELEGRAM_ID) {
+      await axiosInstance.post(TELEGRAM_API + '/sendMessage', {
+        chat_id: process.env.MY_TELEGRAM_ID,
+        text: message,
+        parse_mode: "HTML",
+        disable_web_page_preview: true
+      });
+    }
+  } catch (err) {
+    console.error("Gagal kirim log:", err.code, err.message);
+  }
+}
+
+// =====================
+// CONFIG LOADERS
+// =====================
+function loadCategoriesConfig() {
+  try {
+    if (fs.existsSync(CATEGORIES_CONFIG_FILE)) {
+      return JSON.parse(fs.readFileSync(CATEGORIES_CONFIG_FILE, 'utf8')).categories;
+    }
+  } catch (e) { logMessage('Error load categories: ' + e.message); }
+  return {
+    "Testnet": { emoji: "&#128273;", hashtags: ["#testnet", "#Testnet"] },
+    "Whitelist & Early Access": { emoji: "&#128218;", hashtags: ["#whitelist", "#Whitelist", "#waitlist", "#Waitlist", "#WL", "#wl", "#earlyaccess", "#EarlyAccess"] },
+    "Airdrop": { emoji: "&#127873;", hashtags: ["#airdrop", "#Airdrop", "#gleam", "#Gleam"] },
+    "Retroactive": { emoji: "&#128178;", hashtags: ["#retroactive", "#Retroactive", "#retro", "#Retro"] },
+    "Depin": { emoji: "&#9194;", hashtags: ["#depin", "#Depin"] },
+    "Quest": { emoji: "&#128269;", hashtags: ["#Quest", "#quest"] },
+    "Node": { emoji: "&#128269;", hashtags: ["#node", "#Node", "#validator", "#Validator"] },
+    "Info Update": { emoji: "&#128293;", hashtags: ["#update", "#Update", "#news", "#News", "#info", "#Info"] },
+    "Info Landing": { emoji: "&#128184;", hashtags: ["#landing", "#Landing", "#cair", "#Cair", "#Distribusi", "#Distri"] },
+    "Reminder": { emoji: "&#129517;", hashtags: ["#reminder", "#Reminder"] }
+  };
+}
+
+function loadSocialMediaConfig() {
+  try {
+    if (fs.existsSync(SOCIAL_MEDIA_CONFIG_FILE)) {
+      return JSON.parse(fs.readFileSync(SOCIAL_MEDIA_CONFIG_FILE, 'utf8')).socialMedia;
+    }
+  } catch (e) { logMessage('Error load social media: ' + e.message); }
+  return {
+    title: "Official Sosial Media",
+    titleEmoji: "&#127760;",
+    links: [
+      { name: "Youtube Channel", url: "https://www.youtube.com/@balssky", emoji: "&#128250;" },
+      { name: "Twitter", url: "https://x.com/iqbalabalaba", emoji: "&#128038;" },
+      { name: "Telegram Channel", url: "https://t.me/balstotairdrop", emoji: "&#128172;" },
+      { name: "Telegram Group", url: "https://t.me/balstotchat", emoji: "&#128483;" },
+      { name: "Website Official", url: "https://balstot.com/airdrop", emoji: "&#127758;" }
+    ]
+  };
+}
+
+// =====================
+// FILE UTILS
+// =====================
+function initializeJsonFile() {
+  const config = loadCategoriesConfig();
+  const empty = {};
+  Object.keys(config).forEach(k => empty[k] = []);
+  try {
+    if (!fs.existsSync(POSTS_FILE)) {
+      fs.writeFileSync(POSTS_FILE, JSON.stringify(empty, null, 2));
+      logMessage('File JSON dibuat');
+    } else {
+      let data = JSON.parse(fs.readFileSync(POSTS_FILE, 'utf8'));
+      let updated = false;
+      Object.keys(config).forEach(k => { if (!data[k]) { data[k] = []; updated = true; } });
+      if (updated) {
+        fs.writeFileSync(POSTS_FILE, JSON.stringify(data, null, 2));
+        logMessage('File JSON diupdate');
+      }
+    }
+  } catch (e) {
+    logMessage('Error init JSON: ' + e.message);
+    fs.writeFileSync(POSTS_FILE, JSON.stringify(empty, null, 2));
+  }
+  return empty;
+}
+
+function resetJsonFile() {
+  const config = loadCategoriesConfig();
+  const empty = {};
+  Object.keys(config).forEach(k => empty[k] = []);
+  try {
+    fs.writeFileSync(POSTS_FILE, JSON.stringify(empty, null, 2));
+    logMessage('File JSON direset');
+    return true;
+  } catch (e) { logMessage('Error reset JSON: ' + e.message); return false; }
+}
+
+function cleanDuplicates() {
+  try {
+    logMessage('Cleaning duplicates...');
+    let cats = JSON.parse(fs.readFileSync(POSTS_FILE, 'utf8'));
+    let cleaned = false;
+    Object.keys(cats).forEach(cat => {
+      if (cats[cat] && cats[cat].length > 0) {
+        const orig = cats[cat].length;
+        const seen = new Set();
+        const unique = [];
+        cats[cat].forEach(entry => {
+          const m = entry.match(/href="([^"]+)"/);
+          const url = m ? m[1] : entry;
+          if (!seen.has(url)) { seen.add(url); unique.push(entry); }
+        });
+        if (unique.length !== orig) {
+          cats[cat] = unique;
+          logMessage(cat + ': ' + orig + ' -> ' + unique.length);
+          cleaned = true;
+        }
+      }
+    });
+    if (cleaned) fs.writeFileSync(POSTS_FILE, JSON.stringify(cats, null, 2));
+    return cleaned;
+  } catch (e) { logMessage('Error clean duplicates: ' + e.message); return false; }
+}
+
+function handleUnderscoreUrl(url) { return url ? url.replace(/_/g, '%5F') : url; }
+
+// =====================
+// SANITIZE & SPLIT (FIXED)
+// =====================
+function sanitizeHtml(text) {
+  if (!text || typeof text !== 'string') return text || '';
+  let s = text;
+  try {
+    // 1. Amankan underscore (_) di URL agar Telegram tidak error
+    s = s.replace(/<a\s+href="([^"]*_[^"]*)">/g, (m, u) => '<a href="' + u.replace(/_/g, '%5F') + '">');
+    
+    // 2. Ubah tag HTML asing menjadi teks aman (hanya izinkan a, b, i, br)
+    s = s.replace(/<(?!\/?(a|b|i|br)[^>]*>)/gi, '&lt;');
+    
+    // 3. Pastikan semua tag yang terbuka memiliki tag penutup
+    const open = (s.match(/<(a|b|i)[^>]*>/g) || []).length;
+    const close = (s.match(/<\/(a|b|i)>/g) || []).length;
+    if (open > close) {
+      for (let i = 0; i < open - close; i++) s += '</a>';
+    }
+    
+    return s;
+  } catch (e) { 
+    return text.replace(/<[^>]*>/g, ''); 
+  }
+}
+
+function splitMessage(text, max = 4096) {
+  const chunks = [], lines = text.split('\n');
+  let cur = '';
+  for (const line of lines) {
+    if ((cur + line + '\n').length > max) { chunks.push(cur); cur = ''; }
+    cur += line + '\n';
+  }
+  if (cur) chunks.push(cur);
+  return chunks;
+}
+
+// =====================
+// EXPRESS & WEBHOOK
+// =====================
+app.use(express.json());
+
+app.post('/webhook', async (req, res) => {
+  try {
+    const up = req.body;
+    if (up.channel_post && up.channel_post.chat.id.toString() === CHANNEL_ID) {
+      const now = moment().tz("Asia/Jakarta");
+      const h = now.hour(), m = now.minute();
+      if ((h === 0 && m >= 3) || (h === 23 && m <= 55) || (h > 0 && h < 23)) {
+        logMessage('Webhook: ' + h + ':' + m + ' WIB');
+        await processMessage(up.channel_post);
+      }
+    }
+    res.sendStatus(200);
+  } catch (e) { logMessage('Webhook error: ' + e.message); res.sendStatus(500); }
+});
+
+app.get('/test-recap', async (req, res) => {
+  try {
+    logMessage('Manual recap triggered');
+    const ok = await sendRecap();
+    res.send(ok ? 'Recap sent' : 'Recap failed');
+  } catch (e) { res.status(500).send('Error: ' + e.message); }
+});
+
+app.get('/clean-duplicates', async (req, res) => {
+  try {
+    const ok = cleanDuplicates();
+    res.send(ok ? 'Cleaned' : 'No duplicates');
+  } catch (e) { res.status(500).send('Error: ' + e.message); }
+});
+
+// =====================
+// PROCESS MESSAGE
+// =====================
+async function processMessage(msg) {
+  try {
+    const text = msg.text || msg.caption || '';
+    const mid = msg.message_id;
+    const link = 'https://t.me/c/' + CHANNEL_ID.replace('-100', '') + '/' + mid;
+    const name = text.split("\n")[0].slice(0, 50);
+    logMessage('Processing: ' + name);
+
+    const catsConfig = loadCategoriesConfig();
+    let cats;
+    try { cats = JSON.parse(fs.readFileSync(POSTS_FILE, 'utf8')); }
+    catch (e) { logMessage('Read JSON error: ' + e.message); cats = initializeJsonFile(); }
+
+    const priority = ["Info Landing","Node","Testnet","Whitelist & Early Access","Airdrop","Depin","Retroactive","Quest","Info Update","Reminder"];
+    let saved = false, savedCat = null;
+    const entry = '<a href="' + link + '">' + name.replace(/\?\?/g, '') + '</a>';
+
+    for (const catName of priority) {
+      if (!catsConfig[catName]) continue;
+      const cfg = catsConfig[catName];
+      let matched = false, hashtag = '';
+      for (const tag of cfg.hashtags) {
+        const re = new RegExp(tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+        if (text.match(re)) { matched = true; hashtag = tag; break; }
+      }
+      if (matched) {
+        if (!cats[catName]) cats[catName] = [];
+        const isDup = cats[catName].some(it => it.includes('/' + mid));
+        if (!isDup) {
+          cats[catName].push(entry);
+          saved = true; savedCat = catName;
+          logMessage('Saved to ' + catName + ' (hashtag: ' + hashtag + ')');
+        }
+        break;
+      }
+    }
+    if (saved) {
+      fs.writeFileSync(POSTS_FILE, JSON.stringify(cats, null, 2));
+      logMessage('Saved to: ' + savedCat);
+    } else logMessage('No match or duplicate');
+  } catch (e) { logMessage('Process error: ' + e.message); throw e; }
+}
+
+// =====================
+// SEND RECAP
+// =====================
+async function sendRecap() {
+  try {
+    logMessage('Starting recap...');
+    const catsConfig = loadCategoriesConfig();
+    const socialConfig = loadSocialMediaConfig();
+    let cats;
+    try { cats = JSON.parse(fs.readFileSync(POSTS_FILE, 'utf8')); }
+    catch (e) { logMessage('Read JSON error: ' + e.message); return false; }
+
+    let hasContent = false;
+    Object.keys(cats).forEach(k => { if (cats[k] && cats[k].length > 0) hasContent = true; });
+    if (!hasContent) { logMessage('No content to recap'); return true; }
+
+    const today = moment().tz("Asia/Jakarta").format("DD MMM YYYY");
+    let summary = '&#128276; <b>List Airdrop Tanggal ' + today + '</b>\n';
+    const order = ["Testnet","Whitelist & Early Access","Airdrop","Depin","Retroactive","Quest","Node","Info Update","Info Landing","Reminder"];
+
+    order.forEach(sec => {
+      if (catsConfig[sec] && cats[sec] && cats[sec].length > 0) {
+        summary += '\n' + catsConfig[sec].emoji + ' <b>' + sec + '</b>\n\n';
+        cats[sec].forEach(it => summary += '&#8594; ' + it + '\n');
+      }
+    });
+
+    // Daily Check In & Testnet dinonaktifkan sementara
+    /*
+    summary += '\n&#128197; <b>Airdrop Daily Check In & List Testnet</b>\n\n';
+    summary += '&#8594; <a href="https://t.me/balstotairdrop/13315"><b>Daily Check In</b></a>\n';
+    summary += '&#8594; <a href="https://t.me/balstotairdrop/18202"><b>List Testnet</b></a>\n';
+    */
+
+    // ==========================================
+    // SOCIAL MEDIA DINONAKTIFKAN SEMENTARA
+    // ==========================================
+    /*
+    summary += '\n' + socialConfig.titleEmoji + ' <b>' + socialConfig.title + '</b>\n\n';
+    socialConfig.links.forEach(lnk => {
+      const url = handleUnderscoreUrl((lnk.url || '').trim());
+      summary += lnk.emoji + ' <a href="' + url + '"><b>' + lnk.name + '</b></a>\n';
+    });
+    */
+
+    summary = sanitizeHtml(summary);
+
+    try {
+      // Send photo if exists
+      if (fs.existsSync('./img/balstot.png')) {
+        logMessage('Sending photo...');
+        const form = new FormData();
+        form.append('chat_id', RELAY_CHANNEL_ID);
+        form.append('photo', fs.createReadStream('./img/balstot.png'));
+        await axiosInstance.post(TELEGRAM_API + '/sendPhoto', form, { headers: form.getHeaders(), timeout: 60000 });
+        await new Promise(r => setTimeout(r, 1000));
+      }
+
+      // Send text recap
+      logMessage('Sending recap text (' + summary.length + ' chars)...');
+      const parts = splitMessage(summary);
+      for (let i = 0; i < parts.length; i++) {
+        await axiosInstance.post(TELEGRAM_API + '/sendMessage', {
+          chat_id: RELAY_CHANNEL_ID,
+          text: parts[i],
+          parse_mode: "HTML",
+          disable_web_page_preview: true
+        }, { timeout: 60000 });
+        await new Promise(r => setTimeout(r, 1500));
+      }
+
+      logMessage('Recap sent successfully');
+      resetJsonFile();
+      return true;
+
+    } catch (err) {
+      logMessage('Send error: ' + err.message);
+      // Fallback plain text
+      if (err.response?.data?.description?.includes("can't parse entities")) {
+        let plain = 'RECAP ' + today + '\n\n';
+        order.forEach(sec => {
+          if (catsConfig[sec] && cats[sec]?.length) {
+            plain += '### ' + sec + ' ###\n';
+            cats[sec].forEach(it => plain += '- ' + it.replace(/<[^>]*>/g, '') + '\n');
+            plain += '\n';
+          }
+        });
+        
+        // SOCIAL MEDIA FALLBACK DINONAKTIFKAN SEMENTARA
+        // socialConfig.links.forEach(lnk => plain += lnk.name + ': ' + lnk.url + '\n');
+        
+        await axiosInstance.post(TELEGRAM_API + '/sendMessage', {
+          chat_id: RELAY_CHANNEL_ID, text: plain, disable_web_page_preview: true
+        });
+        resetJsonFile();
+        return true;
+      }
+      return false;
+    }
+  } catch (e) { logMessage('Fatal recap error: ' + e.message); return false; }
+}
+
+// =====================
+// RETRY & WEBHOOK SETUP
+// =====================
+async function retrySendRecap(max = 3, delay = 30000) {
+  for (let att = 1; att <= max; att++) {
+    logMessage('Recap attempt ' + att + '/' + max);
+    if (await sendRecap()) { logMessage('Success at attempt ' + att); return true; }
+    if (att < max) {
+      logMessage('Retry in ' + Math.floor(delay/1000) + 's...');
+      await new Promise(r => setTimeout(r, delay));
+      delay *= 2;
+    }
+  }
+  logMessage('All recap attempts failed');
+  return false;
+}
+
+async function setupWebhook() {
+  try {
+    const url = WEBHOOK_URL + '/webhook';
+    logMessage('Setting webhook: ' + url);
+    const res = await axiosInstance.post(TELEGRAM_API + '/setWebhook', {
+      url: url, 
+      allowed_updates: ["channel_post"]
+    });
+    
+    if (res.data && res.data.ok) { 
+      logMessage('Webhook OK'); 
+      return true; 
+    }
+    
+    logMessage('Webhook failed: ' + JSON.stringify(res.data));
+    return false;
+    
+  } catch (e) { 
+    if (e.response && e.response.data) {
+        logMessage('Webhook error from Telegram: ' + JSON.stringify(e.response.data));
+    } else {
+        logMessage('Webhook error: ' + e.message); 
+    }
+    return false; 
+  }
+}
+
+// =====================
+// MAIN
+// =====================
+async function main() {
+  if (!fs.existsSync(LOG_FILE)) fs.writeFileSync(LOG_FILE, '');
+  logMessage('=== Bot Starting ===');
+  logMessage('Relay channel: ' + RELAY_CHANNEL_ID);
+
+  initializeJsonFile();
+  await setupWebhook();
+
+  // Test message on startup
+  try {
+    if(process.env.MY_TELEGRAM_ID) {
+      await axiosInstance.post(TELEGRAM_API + '/sendMessage', {
+        chat_id: process.env.MY_TELEGRAM_ID,
+        text: 'Bot STARTED! ' + new Date().toISOString(),
+        parse_mode: "HTML"
+      });
+      console.log('Startup message sent');
+    }
+  } catch (e) { console.error('Startup message failed:', e.code); }
+
+  setInterval(async () => {
+    const now = moment().tz("Asia/Jakarta");
+    const h = now.hour(), m = now.minute();
+    if (m % 10 === 0) logMessage('Time check: ' + h + ':' + m + ' WIB');
+
+    if (h === 23 && m === 50) {
+      const today = now.format('YYYY-MM-DD');
+      if (recapInProgress || lastRecapDate === today) return;
+      recapInProgress = true;
+      logMessage('Recap time! (23:50)');
+      try {
+        const ok = await retrySendRecap(3, 30000);
+        if (ok) lastRecapDate = today;
+      } catch (e) { logMessage('Recap error: ' + e.message); }
+      finally { recapInProgress = false; }
+    }
+
+    if (m === 0) {
+      try { JSON.parse(fs.readFileSync(POSTS_FILE, 'utf8')); }
+      catch (e) { logMessage('JSON invalid, reinit'); initializeJsonFile(); }
+    }
+
+    if (h === 0 && m === 1) {
+      logMessage('Midnight reset check');
+      try {
+        const cats = JSON.parse(fs.readFileSync(POSTS_FILE, 'utf8'));
+        let has = false;
+        Object.keys(cats).forEach(k => { if (cats[k]?.length) has = true; });
+        if (has) { logMessage('Resetting JSON'); resetJsonFile(); }
+        lastRecapDate = null;
+      } catch (e) { initializeJsonFile(); lastRecapDate = null; }
+    }
+  }, 60000);
+
+  app.listen(PORT, () => logMessage('Server listening on port ' + PORT));
+}
+
+main();

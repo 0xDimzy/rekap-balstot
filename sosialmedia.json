@@ -1,0 +1,33 @@
+{
+  "socialMedia": {
+    "title": "Official Sosial Media",
+    "titleEmoji": "&#127760;",
+    "links": [
+      {
+        "name": "Youtube Channel",
+        "url": "https://www.youtube.com/@balssky",
+        "emoji": "&#128250;"
+      },
+      {
+        "name": "Twitter", 
+        "url": "https://x.com/iqbalabalaba",
+        "emoji": "&#128038;"
+      },
+      {
+        "name": "Telegram Channel",
+        "url": "https://t.me/balstotairdrop", 
+        "emoji": "&#128172;"
+      },
+      {
+        "name": "Telegram Group",
+        "url": "https://t.me/balstotchat",
+        "emoji": "&#128483;"
+      },
+      {
+        "name": "Website Official",
+        "url": "https://balstot.com/airdrop",
+        "emoji": "&#127758;"
+      }
+    ]
+  }
+}

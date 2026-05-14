@@ -1,0 +1,44 @@
+{
+  "categories": {
+    "Testnet": {
+      "emoji": "&#128273;",
+      "hashtags": ["#testnet", "#Testnet"]
+    },
+    "Whitelist & Early Access": {
+      "emoji": "&#128218;",
+      "hashtags": ["#whitelist", "#Whitelist", "#waitlist", "#Waitlist", "#WL", "#wl", "EarlyAccess", "earlyaccess"]
+    },
+    "Airdrop": {
+      "emoji": "&#127942;",
+      "hashtags": ["#airdrop", "#Airdrop", "#bot", "#Bot", "#gleam", "#Gleam"]
+    },
+    "Depin": {
+      "emoji": "&#9194;",
+      "hashtags": ["Depin", "depin"]
+    },
+    "Quest": {
+      "emoji": "&#128269;",
+      "hashtags": ["Quest", "quest", "Galxe", "galxe"]
+    },
+    "Retroactive": {
+      "emoji": "&#128178;",
+      "hashtags": ["Retro", "retro", "Retroactive", "retroactive"]
+    },
+    "Node": {
+      "emoji": "&#128421;",
+      "hashtags": ["#node", "#Node", "#validator", "#Validator"]
+    },
+    "Info Update": {
+      "emoji": "&#128293;",
+      "hashtags": ["#update", "#Update", "#news", "#News", "#info", "#Info"]
+    },
+    "Reminder": {
+      "emoji": "&#129517;",
+      "hashtags": ["Reminder", "reminder"]
+    },
+    "Landing": {
+      "emoji": "&#128176;",
+      "hashtags": ["#landing", "#Landing", "#cair", "#Cair", "#jp", "#JP", "#Jp", "Winnerlist", "winnerlist"]
+    }
+  }
+}
